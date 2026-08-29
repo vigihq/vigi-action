@@ -1,0 +1,56 @@
+name: selftest
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runs-and-flags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A folder with one file that reaches the network from a shell. vigi must
+      # flag it under the network-shell power.
+      - name: plant a finding
+        run: |
+          mkdir -p sample
+          printf '#!/bin/sh\nexec 3<>/dev/tcp/10.0.0.1/443\n' > sample/back.sh
+
+      - name: run the action
+        id: vigi
+        uses: ./
+        with:
+          path: ./sample
+          deny: "network-shell"
+          fail-on-findings: "false"   # keep the self-test green while we assert
+          upload-sarif: "false"       # no code-scanning on the action's own repo
+
+      # The SARIF file must exist and hold one denied-power result.
+      - name: assert SARIF
+        run: |
+          test -f vigi.sarif || { echo "no SARIF written"; exit 1; }
+          python3 - <<'PY'
+          import json
+          d = json.load(open("vigi.sarif"))
+          assert d["version"] == "2.1.0", d.get("version")
+          results = d["runs"][0]["results"]
+          assert any(r.get("ruleId") == "vigi/denied-power" for r in results), results
+          print("SARIF ok:", len(results), "result(s)")
+          PY
+
+  clean-folder-passes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: a folder with nothing to flag
+        run: mkdir -p clean && printf 'hello\n' > clean/readme.txt
+      - name: run the action on a clean folder
+        uses: ./
+        with:
+          path: ./clean
+          deny: "network-shell"
+          fail-on-findings: "true"
+          upload-sarif: "false"
