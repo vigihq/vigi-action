@@ -1,0 +1,114 @@
+name: "Vigilance supply-chain check"
+description: "Run vigi in CI and send findings to GitHub code scanning as SARIF."
+author: "Modul4r Solutions"
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  version:
+    description: "vigi version to install, or 'latest'."
+    required: false
+    default: "latest"
+  path:
+    description: "Folder to scan."
+    required: false
+    default: "."
+  deny:
+    description: >
+      Space-separated powers that must never appear in what you ship. A file
+      that holds one raises an alarm and fails the job. Run `vigi --deny ?` for
+      the full list. The default blocks powers a normal build almost never has.
+    required: false
+    default: "mining wallet blockchain-c2 hijack-loader"
+  license:
+    description: >
+      Contents of a Pro license file. Set it from a secret to run offline and
+      send no report. Leave blank to use the free tier, which activates online
+      and posts a signed report of each run.
+    required: false
+    default: ""
+  fail-on-findings:
+    description: "Fail the job when vigi flags something."
+    required: false
+    default: "true"
+  upload-sarif:
+    description: "Upload the SARIF to GitHub code scanning (needs security-events: write)."
+    required: false
+    default: "true"
+  sarif-file:
+    description: "Where to write the SARIF file."
+    required: false
+    default: "vigi.sarif"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install vigi
+      shell: bash
+      env:
+        VIGI_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        # The official installer picks the right binary, checks its hash against
+        # the signed manifest, and refuses a mismatch. Reuse it rather than
+        # re-implement the signature check here.
+        dir="$RUNNER_TEMP/vigi-bin"
+        mkdir -p "$dir"
+        ver=""
+        [ "$VIGI_VERSION" != "latest" ] && ver="${VIGI_VERSION#v}"
+        curl -fsSL https://vigihq.com/install.sh \
+          | VIGI_VERSION="$ver" VIGI_INSTALL_DIR="$dir" sh
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/vigi" self || true
+
+    - name: License
+      shell: bash
+      env:
+        VIGI_LICENSE: ${{ inputs.license }}
+      run: |
+        set -euo pipefail
+        if [ -n "${VIGI_LICENSE}" ]; then
+          umask 077
+          printf '%s' "${VIGI_LICENSE}" > "$RUNNER_TEMP/vigi.lic"
+          sudo vigi license install "$RUNNER_TEMP/vigi.lic"
+          rm -f "$RUNNER_TEMP/vigi.lic"
+        else
+          vigi activate
+        fi
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        VIGI_PATH: ${{ inputs.path }}
+        VIGI_DENY: ${{ inputs.deny }}
+        VIGI_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        set +e
+        deny_args=""
+        for p in $VIGI_DENY; do deny_args="$deny_args --deny $p"; done
+        vigi "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
+        code=$?
+        echo "exit=$code" >> "$GITHUB_OUTPUT"
+        echo "vigi exited $code"
+        exit 0
+
+    - name: Upload SARIF
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+
+    - name: Gate
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on-findings }}
+        CODE: ${{ steps.scan.outputs.exit }}
+      run: |
+        set -euo pipefail
+        if [ "$FAIL_ON" = "true" ] && [ "${CODE:-0}" != "0" ]; then
+          echo "::error::vigi flagged something (exit $CODE). See the Security tab."
+          exit 1
+        fi
+        echo "vigi passed (exit ${CODE:-0})."

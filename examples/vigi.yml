@@ -1,0 +1,19 @@
+# Drop this in .github/workflows/ of any repo.
+name: supply-chain
+on: [push, pull_request]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  vigi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Build your artifacts first, then point vigi at them.
+      # - run: make build
+      - uses: FatherMarz/vigi-action@v1
+        with:
+          path: ./dist
+          deny: "mining wallet blockchain-c2 hijack-loader"
