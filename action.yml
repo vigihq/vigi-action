@@ -60,6 +60,8 @@ runs:
         curl -fsSL https://vigihq.com/install.sh \
           | VIGI_VERSION="$ver" VIGI_INSTALL_DIR="$dir" sh
         echo "$dir" >> "$GITHUB_PATH"
+        # sudo ignores this PATH, so later steps call vigi by absolute path.
+        echo "VIGI_BIN=$dir/vigi" >> "$GITHUB_ENV"
         "$dir/vigi" self || true
 
     - name: License
@@ -74,10 +76,10 @@ runs:
         if [ -n "${VIGI_LICENSE}" ]; then
           umask 077
           printf '%s' "${VIGI_LICENSE}" > "$RUNNER_TEMP/vigi.lic"
-          sudo vigi license install "$RUNNER_TEMP/vigi.lic"
+          sudo "$VIGI_BIN" license install "$RUNNER_TEMP/vigi.lic"
           rm -f "$RUNNER_TEMP/vigi.lic"
         else
-          sudo vigi activate
+          sudo "$VIGI_BIN" activate
         fi
 
     - name: Scan
@@ -93,7 +95,7 @@ runs:
         for p in $VIGI_DENY; do deny_args="$deny_args --deny $p"; done
         # The redirect is opened by this shell, so the SARIF file belongs to the
         # runner and the upload step reads it, even though vigi runs as root.
-        sudo vigi "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
+        sudo "$VIGI_BIN" "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
         code=$?
         echo "exit=$code" >> "$GITHUB_OUTPUT"
         echo "vigi exited $code"
