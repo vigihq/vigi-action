@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: FatherMarz/vigi-action@v1
+      - uses: vigihq/vigi-action@v1
         with:
           path: ./dist
           deny: "mining wallet blockchain-c2 hijack-loader"
@@ -44,7 +44,7 @@ code, no path, and no file name. To run offline and send nothing, buy Pro at
 <https://vigihq.com/pro> and pass the license file from a secret:
 
 ```yaml
-      - uses: FatherMarz/vigi-action@v1
+      - uses: vigihq/vigi-action@v1
         with:
           license: ${{ secrets.VIGI_LICENSE }}
 ```

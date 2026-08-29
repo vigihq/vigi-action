@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       # Build your artifacts first, then point vigi at them.
       # - run: make build
-      - uses: FatherMarz/vigi-action@v1
+      - uses: vigihq/vigi-action@v1
         with:
           path: ./dist
           deny: "mining wallet blockchain-c2 hijack-loader"
