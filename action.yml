@@ -114,8 +114,23 @@ runs:
         CODE: ${{ steps.scan.outputs.exit }}
       run: |
         set -euo pipefail
-        if [ "$FAIL_ON" = "true" ] && [ "${CODE:-0}" != "0" ]; then
-          echo "::error::vigi flagged something (exit $CODE). See the Security tab."
-          exit 1
-        fi
-        echo "vigi passed (exit ${CODE:-0})."
+        # vigi exit codes: 0 clean, 3 first run with no baseline (also clean for
+        # CI), 1 a compare found something, 5 a denied power is present, 2 a
+        # usage error. Only 1 and 5 are findings. 2 is a real error either way.
+        code="${CODE:-0}"
+        case "$code" in
+          0|3)
+            echo "vigi passed (exit $code)."
+            ;;
+          1|5)
+            if [ "$FAIL_ON" = "true" ]; then
+              echo "::error::vigi flagged something (exit $code). See the Security tab."
+              exit 1
+            fi
+            echo "vigi flagged something (exit $code); not failing the job."
+            ;;
+          *)
+            echo "::error::vigi could not run (exit $code)."
+            exit 1
+            ;;
+        esac
