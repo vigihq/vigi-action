@@ -68,13 +68,16 @@ runs:
         VIGI_LICENSE: ${{ inputs.license }}
       run: |
         set -euo pipefail
+        # vigi keeps its activation and license in a root-owned folder on
+        # purpose, so the software it watches cannot rewrite them. Both writes
+        # and the scan that reads them run under sudo for that reason.
         if [ -n "${VIGI_LICENSE}" ]; then
           umask 077
           printf '%s' "${VIGI_LICENSE}" > "$RUNNER_TEMP/vigi.lic"
           sudo vigi license install "$RUNNER_TEMP/vigi.lic"
           rm -f "$RUNNER_TEMP/vigi.lic"
         else
-          vigi activate
+          sudo vigi activate
         fi
 
     - name: Scan
@@ -88,7 +91,9 @@ runs:
         set +e
         deny_args=""
         for p in $VIGI_DENY; do deny_args="$deny_args --deny $p"; done
-        vigi "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
+        # The redirect is opened by this shell, so the SARIF file belongs to the
+        # runner and the upload step reads it, even though vigi runs as root.
+        sudo vigi "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
         code=$?
         echo "exit=$code" >> "$GITHUB_OUTPUT"
         echo "vigi exited $code"
