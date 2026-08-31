@@ -18,9 +18,18 @@ inputs:
     description: >
       Space-separated powers that must never appear in what you ship. A file
       that holds one raises an alarm and fails the job. Run `vigi --deny ?` for
-      the full list. The default blocks powers a normal build almost never has.
+      the full list.
+
+      The default is the set measured quietest across 396 real published npm
+      tarballs and 122,503 files, on 2026-08-31: mining appeared in none of
+      them, encoded-command in 3, self-publish in 6, blockchain-c2 in 8.
+
+      wallet and hijack-loader were in this default until that measurement and
+      are now out. wallet appeared in 47 of the 396 tarballs and hijack-loader
+      in 62, so the old default failed builds on ordinary dependencies while
+      matching nothing in either of 2025's two biggest attacks.
     required: false
-    default: "mining wallet blockchain-c2 hijack-loader"
+    default: "mining self-publish encoded-command blockchain-c2"
   license:
     description: >
       Contents of a Pro license file. Set it from a secret to run offline and
