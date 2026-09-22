@@ -124,7 +124,7 @@ runs:
       run: |
         set -euo pipefail
         # vigi exit codes: 0 clean, 3 first run with no baseline (also clean for
-        # CI), 1 a compare found something, 5 a denied power is present, 2 a
+        # CI), 1 a compare found something, 5 a denied capability is present, 2 a
         # usage error. Only 1 and 5 are findings. 2 is a real error either way.
         code="${CODE:-0}"
         case "$code" in

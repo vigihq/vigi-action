@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # A folder with one file that reaches the network from a shell. vigi must
-      # flag it under the network-shell power.
+      # flag it under the network-shell capability.
       - name: plant a finding
         run: |
           mkdir -p sample
@@ -28,7 +28,7 @@ jobs:
           fail-on-findings: "false"   # keep the self-test green while we assert
           upload-sarif: "false"       # no code-scanning on the action's own repo
 
-      # The SARIF file must exist and hold one denied-power result.
+      # The SARIF file must exist and hold one denied-capability result.
       - name: assert SARIF
         run: |
           test -f vigi.sarif || { echo "no SARIF written"; exit 1; }
@@ -37,7 +37,7 @@ jobs:
           d = json.load(open("vigi.sarif"))
           assert d["version"] == "2.1.0", d.get("version")
           results = d["runs"][0]["results"]
-          assert any(r.get("ruleId") == "vigi/denied-power" for r in results), results
+          assert any(r.get("ruleId") == "vigi/denied-capability" for r in results), results
           print("SARIF ok:", len(results), "result(s)")
           PY
 
