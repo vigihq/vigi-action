@@ -44,6 +44,11 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # Vigilance 1.0 is retired. The job keeps working, and the warning puts
+    # the move to 2.0 on every run's summary.
+    - name: Vigilance 1.0 is retired
+      shell: bash
+      run: echo "::warning title=Vigilance 1.0 is retired::This action runs Vigilance 1.0, which gets no more updates. Start Vigilance 2.0 at https://vigihq.com/watch"
     - name: Install vigi
       shell: bash
       env:
