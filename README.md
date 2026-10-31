@@ -1,5 +1,7 @@
 # Vigilance GitHub Action
 
+> **Vigilance 1.0 is retired.** It gets no more updates. Vigilance 2.0 installs from the join link your company gets at https://vigihq.com/watch.
+
 Run [Vigilance](https://vigihq.com) in CI. It scans your build for files that hold a
 power you said must never ship, and sends the findings to the GitHub Security tab as
 SARIF.
