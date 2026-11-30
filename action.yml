@@ -53,30 +53,19 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # Vigilance 1.0 is retired. The job keeps working, and the warning puts
-    # the move to 2.0 on every run's summary.
+    # Vigilance 1.0 is retired. The warning puts the move to 2.0 on every
+    # run's summary, and the next step stops the job.
     - name: Vigilance 1.0 is retired
       shell: bash
-      run: echo "::warning title=Vigilance 1.0 is retired::This action runs Vigilance 1.0, which gets no more updates. Start Vigilance 2.0 at https://vigihq.com/watch"
+      run: echo "::warning title=Vigilance 1.0 is retired::This action runs Vigilance 1.0, which gets no more updates. Start Vigilance 2.0 at https://vigihq.com/trial"
     - name: Install vigi
       shell: bash
-      env:
-        VIGI_VERSION: ${{ inputs.version }}
       run: |
-        set -euo pipefail
-        # The official installer picks the right binary, checks its hash against
-        # the signed manifest, and refuses a mismatch. Reuse it rather than
-        # re-implement the signature check here.
-        dir="$RUNNER_TEMP/vigi-bin"
-        mkdir -p "$dir"
-        ver=""
-        [ "$VIGI_VERSION" != "latest" ] && ver="${VIGI_VERSION#v}"
-        curl -fsSL https://vigihq.com/install.sh \
-          | VIGI_VERSION="$ver" VIGI_INSTALL_DIR="$dir" sh
-        echo "$dir" >> "$GITHUB_PATH"
-        # sudo ignores this PATH, so later steps call vigi by absolute path.
-        echo "VIGI_BIN=$dir/vigi" >> "$GITHUB_ENV"
-        "$dir/vigi" self || true
+        # Vigilance 1.0 is retired. This step fetches and runs nothing: the
+        # old installer address is not a trusted source for a script that
+        # runs with the job's token.
+        echo "::error title=Vigilance 1.0 is retired::This action installs nothing. Start Vigilance 2.0 at https://vigihq.com/trial"
+        exit 1
 
     - name: License
       shell: bash
