@@ -1,6 +1,6 @@
 # Vigilance Action v2.1
 
-GitHub Action from **Phended Security Inc.** that scans pull requests and repositories for risky dependency changes, unpinned GitHub workflow actions, and unsafe repository autorun files using a cryptographically verified `vigi-seat` binary.
+GitHub Action from **Phended Security Inc.** that scans pull requests and repositories for risky dependency changes, unpinned GitHub workflow actions, and unsafe repository autorun files using a cryptographically verified `vigi-seat` binary. Learn more at [vigihq.com/github-action](https://vigihq.com/github-action).
 
 ## Public Free vs Private Repositories
 
