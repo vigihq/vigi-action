@@ -128,11 +128,12 @@ function buildPrComment({ findings, version, scope, filesScanned, errorsCount })
   if (findings.length > 0) {
     lines.push("| Severity | Rule | Location | Details |", "|---|---|---|---|");
     const shown = findings.slice(0, 25);
+    const escCell = (s) => String(s || "").replace(/[|`\\[\]<>]/g, "\\$&").replace(/\r?\n/g, " ");
     for (const f of shown) {
       const sev = f.level === "error" ? "High" : f.level === "note" ? "Info" : "Medium";
-      const loc = `\`${normUri(f.file)}:${f.line || 1}\``;
-      const msg = String(f.message || "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").slice(0, 180);
-      lines.push(`| ${sev} | \`${f.ruleId}\` | ${loc} | ${msg} |`);
+      const loc = `\`${escCell(normUri(f.file))}:${f.line || 1}\``;
+      const msg = escCell(f.message).slice(0, 180);
+      lines.push(`| ${sev} | \`${escCell(f.ruleId)}\` | ${loc} | ${msg} |`);
     }
     if (findings.length > shown.length) {
       lines.push("", `_Showing first ${shown.length} of ${findings.length} findings. See the Security tab for complete SARIF results._`);

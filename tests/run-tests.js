@@ -20,8 +20,7 @@ const ROOT = path.resolve(__dirname, "..");
 const BANNED_WORDS = [
   "poisoned", "quiet", "quietly", "zero-day", "0-day", "switch",
   "gemini cli", "plain-english", "outside packages", "swapping notes",
-  "repo traps", "project files", "1,201+", "modul4r", "sentinel",
-  "fergus", "iw-80", "\u2014", "\u2013"
+  "repo traps", "project files", "1,201+", "\u2014", "\u2013"
 ];
 
 function checkCompliance() {

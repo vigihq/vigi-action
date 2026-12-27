@@ -48,8 +48,11 @@ function readGitChangedFiles(scanDir, eventObj, overrideBaseRef) {
       return { baseRef: "", files: null };
     }
   }
+  if (!/^[0-9A-Za-z._/@~^+-]+$/.test(baseRef) || baseRef.startsWith("-")) {
+    return { baseRef: "", files: null };
+  }
   try {
-    const out = execFileSync("git", ["-c", "safe.directory=*", "-c", "core.quotePath=false", "-C", scanDir, "diff", "--name-only", "--diff-filter=ACMR", baseRef, "HEAD"], {
+    const out = execFileSync("git", ["-c", "safe.directory=*", "-c", "core.quotePath=false", "-C", scanDir, "diff", "--name-only", "--diff-filter=ACMR", baseRef, "HEAD", "--"], {
       encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024
     });
