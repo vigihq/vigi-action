@@ -13,6 +13,12 @@ const RULES = {
     shortDescription: { text: "Package update held due to newly gained dangerous capabilities" },
     helpUri: "https://vigihq.com/attacks"
   },
+  "VIGI-PKG-OVERRIDDEN": {
+    id: "VIGI-PKG-OVERRIDDEN",
+    name: "OverriddenPackageVerdict",
+    shortDescription: { text: "Flagged package allowed by company version override in app.vigihq.com" },
+    helpUri: "https://vigihq.com/free"
+  },
   "VIGI-LOCK-REMOTE": {
     id: "VIGI-LOCK-REMOTE",
     name: "RemoteLockfileSource",
@@ -123,7 +129,7 @@ function buildPrComment({ findings, version, scope, filesScanned, errorsCount })
     lines.push("| Severity | Rule | Location | Details |", "|---|---|---|---|");
     const shown = findings.slice(0, 25);
     for (const f of shown) {
-      const sev = f.level === "error" ? "High" : "Medium";
+      const sev = f.level === "error" ? "High" : f.level === "note" ? "Info" : "Medium";
       const loc = `\`${normUri(f.file)}:${f.line || 1}\``;
       const msg = String(f.message || "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").slice(0, 180);
       lines.push(`| ${sev} | \`${f.ruleId}\` | ${loc} | ${msg} |`);

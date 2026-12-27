@@ -19,5 +19,6 @@ jobs:
           fetch-depth: 0
       - uses: vigihq/vigi-action@v2
         with:
+          vigi-key: ${{ secrets.VIGI_KEY }}
           scan-scope: changed
           fail-on-findings: "true"

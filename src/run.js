@@ -11,6 +11,22 @@ const { buildSarif, buildPrComment, normUri } = require("./sarif");
 const BADGE_ECOS = new Set(["npm", "pypi", "go", "huggingface"]);
 const MAX_BADGE_QUERIES = 60;
 const BADGE_CONCURRENCY = 6;
+const MAX_CI_EVENT_FINDINGS = 25;
+const MAX_CI_EVENT_BYTES = 8192;
+
+function isTrustedCheckOrigin(urlObj) {
+  return urlObj.protocol === "https:" && urlObj.hostname === "check.vigihq.com" && !urlObj.port && !urlObj.username && !urlObj.password;
+}
+
+function ciLicenseError(status) {
+  if (status === 401) {
+    return new Error("Vigilance CI license key was not recognized (HTTP 401). Generate or verify your key at https://app.vigihq.com -> Settings -> CI Keys.");
+  }
+  if (status === 403) {
+    return new Error("Vigilance private repository scanning requires an active Standard, Managed, or Enterprise license (HTTP 403). Manage your license at https://app.vigihq.com.");
+  }
+  return new Error(`Vigilance license pre-flight check failed (HTTP ${status}).`);
+}
 
 function safeRelInside(rootDir, rel) {
   const clean = String(rel || "").replace(/\\/g, "/");
@@ -78,6 +94,34 @@ function walkRepoTargets(scanDir) {
   return results;
 }
 
+async function preflightCiLicense({ badgeBaseUrl = PROD_BASE_URL, vigiKey, isForkPr = false, isPrivateRepo = false, fetchFn = fetch }) {
+  if (!vigiKey || isForkPr) return { licensed: false };
+  const u = new URL(`${badgeBaseUrl}/v1/ci/badge`);
+  u.searchParams.set("ping", "1");
+  if (!isTrustedCheckOrigin(u)) {
+    throw new Error(`Refusing to transmit VIGI_KEY to untrusted host ${u.hostname}.`);
+  }
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetchFn(u.toString(), {
+      method: "GET",
+      redirect: "error",
+      headers: { Accept: "application/json", "X-Vigi-Key": vigiKey },
+      signal: ctrl.signal
+    });
+    if (res.status === 401 || res.status === 403 || (isPrivateRepo && !res.ok)) {
+      throw ciLicenseError(res.status);
+    }
+    return { licensed: res.ok };
+  } catch (err) {
+    if (isPrivateRepo || /HTTP 40[13]|untrusted host/.test(err.message)) throw err;
+    return { licensed: false };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function queryBadgesBatch(deps, { badgeBaseUrl = PROD_BASE_URL, vigiKey = "", isForkPr = false, fetchFn = fetch } = {}) {
   const results = [];
   const unique = [];
@@ -91,48 +135,108 @@ async function queryBadgesBatch(deps, { badgeBaseUrl = PROD_BASE_URL, vigiKey = 
     }
     if (unique.length >= MAX_BADGE_QUERIES) break;
   }
+
+  const useAuth = Boolean(vigiKey && !isForkPr);
+  const routePath = useAuth ? "/v1/ci/badge" : "/v1/badge";
+  let authErr = null;
   let idx = 0;
+
   async function worker() {
-    while (idx < unique.length) {
+    while (idx < unique.length && !authErr) {
       const cur = unique[idx++];
       try {
-        const u = new URL(`${badgeBaseUrl}/v1/badge`);
-        if (u.protocol !== "https:" && !u.hostname.match(/^(127\.0\.0\.1|localhost)$/)) continue;
+        const u = new URL(`${badgeBaseUrl}${routePath}`);
+        if (!isTrustedCheckOrigin(u) && !(u.hostname === "127.0.0.1" || u.hostname === "localhost")) continue;
         u.searchParams.set("eco", cur.eco);
         u.searchParams.set("name", cur.name);
         if (cur.version) u.searchParams.set("version", cur.version);
         const headers = { Accept: "application/json" };
-        // Never send org token on fork PRs or to non-check.vigihq.com hosts.
-        if (vigiKey && !isForkPr && u.hostname === "check.vigihq.com") {
+        // Never transmit org CI keys on fork PRs or to non-check.vigihq.com hosts.
+        if (useAuth && isTrustedCheckOrigin(u)) {
           headers["X-Vigi-Key"] = vigiKey;
         }
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 4000);
         try {
-          const res = await fetchFn(u.toString(), { method: "GET", headers, signal: ctrl.signal });
+          const res = await fetchFn(u.toString(), { method: "GET", redirect: "error", headers, signal: ctrl.signal });
+          if (useAuth && (res.status === 401 || res.status === 403)) {
+            authErr = ciLicenseError(res.status);
+            return;
+          }
           if (res.ok) {
             const body = await res.json();
             if (body && (body.status === "attack" || body.status === "held")) {
-              results.push({ dep: cur, verdict: body });
+              results.push({ dep: cur, verdict: body, overridden: body.override_allowed === true });
             }
           }
         } finally {
           clearTimeout(t);
         }
       } catch {
-        // Fail open when optional verdict lookup is offline/unreachable; static checks still gate.
+        // Public/optional lookup fails open on transient timeouts; static checks and licensing remain enforced.
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(BADGE_CONCURRENCY, unique.length || 1) }, worker));
+  if (authErr) throw authErr;
   return results;
+}
+
+async function postCiEvent({ badgeBaseUrl = PROD_BASE_URL, vigiKey = "", isForkPr = false, repoName = "", findings = [], fetchFn = fetch }) {
+  if (!vigiKey || isForkPr) return { sent: false, reason: "no key" };
+  const blocking = findings.filter((f) => f.level === "error");
+  if (blocking.length === 0) return { sent: false, reason: "no blocking findings" };
+
+  const u = new URL(`${badgeBaseUrl}/v1/ci/event`);
+  if (!isTrustedCheckOrigin(u)) return { sent: false, reason: "untrusted host" };
+
+  const safeFindings = blocking.slice(0, MAX_CI_EVENT_FINDINGS).map((f) => ({
+    rule_id: String(f.ruleId || "VIGI-REPO-CHECK").slice(0, 48),
+    severity: "high",
+    eco: String(f.eco || "repo").slice(0, 32),
+    name: String(f.pkgName || path.posix.basename(normUri(f.file) || ".")).slice(0, 128),
+    version: String(f.pkgVersion || "").slice(0, 64)
+  }));
+
+  const payloadObj = {
+    repo: String(repoName || "unknown").slice(0, 128),
+    event_type: "ci_block",
+    findings: safeFindings
+  };
+
+  let bodyStr = JSON.stringify(payloadObj);
+  while (Buffer.byteLength(bodyStr, "utf8") > MAX_CI_EVENT_BYTES && payloadObj.findings.length > 1) {
+    payloadObj.findings.pop();
+    bodyStr = JSON.stringify(payloadObj);
+  }
+
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetchFn(u.toString(), {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Vigi-Key": vigiKey
+      },
+      body: bodyStr,
+      signal: ctrl.signal
+    });
+    return { sent: res.ok, status: res.status };
+  } catch (err) {
+    return { sent: false, reason: err.message };
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 function runSeatCheck(binPath, scanDir) {
   const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "vigi-seat-home-"));
   const scratchTmp = fs.mkdtempSync(path.join(os.tmpdir(), "vigi-seat-tmp-"));
   try {
-    // Strip runner secrets cleanly so child binary never inherits GITHUB_TOKEN or VIGI_KEY.
+    // Strip all runner secrets (GITHUB_TOKEN, VIGI_KEY, AWS_*) from child process environment.
     const cleanEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
       HOME: scratchHome,
@@ -219,6 +323,28 @@ async function runAction(opts = {}) {
     try { eventObj = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8")); } catch {}
   }
   const isForkPr = env.VIGI_IS_FORK_PR === "true" || eventObj?.pull_request?.head?.repo?.fork === true;
+  const isPrivateRepo = String(opts.isPrivateRepo ?? env.VIGI_REPO_PRIVATE ?? (eventObj?.repository?.private === true ? "true" : "false")) === "true";
+  const repoName = String(opts.repoName ?? env.VIGI_REPO_NAME ?? env.GITHUB_REPOSITORY ?? eventObj?.repository?.full_name ?? "").trim();
+  const rawCandidate = String(opts.vigiKey ?? (env.VIGI_INPUT_KEY || env.VIGI_KEY || "")).trim();
+  if (/[\r\n\0]/.test(rawCandidate)) {
+    throw new Error("Invalid VIGI_KEY format.");
+  }
+  const vigiKey = isForkPr ? "" : rawCandidate;
+  if (vigiKey && env.GITHUB_ACTIONS === "true") {
+    console.log(`::add-mask::${vigiKey}`);
+  }
+  const badgeBaseUrl = opts.badgeBaseUrl || PROD_BASE_URL;
+  const fetchFn = opts.fetchFn || fetch;
+
+  if (isPrivateRepo && !vigiKey) {
+    throw new Error(
+      "Vigilance scan on private repositories requires an org CI license key (included at no extra charge with Standard, Managed, and Enterprise plans). Generate a key at https://app.vigihq.com -> Settings -> CI Keys and pass it via vigi-key or VIGI_KEY. Public repositories remain free with zero key required."
+    );
+  }
+
+  if (vigiKey) {
+    await preflightCiLicense({ badgeBaseUrl, vigiKey, isForkPr, isPrivateRepo, fetchFn });
+  }
 
   // 1. Acquire and cryptographically verify vigi-seat binary (or inject test verifier).
   const seatToolDir = fs.mkdtempSync(path.join(os.tmpdir(), "vigi-seat-bin-"));
@@ -255,6 +381,9 @@ async function runAction(opts = {}) {
             findings.push({
               ruleId: "VIGI-LOCK-REMOTE",
               level: remoteRisk.level,
+              eco: dep.eco,
+              pkgName: dep.name,
+              pkgVersion: dep.version || "",
               file: toWorkspaceRel(safe.rel),
               line: 1,
               message: `${dep.name}${dep.version ? `@${dep.version}` : ""}: ${remoteRisk.message}`
@@ -273,21 +402,37 @@ async function runAction(opts = {}) {
       }
     }
 
-    // 4. Batch query Vigilance unified verdict endpoint for newly changed lockfile deps
+    // 4. Batch query Vigilance verdict endpoint (/v1/ci/badge when licensed, /v1/badge for public free)
     if (depsForBadge.length > 0) {
       const badgeHits = await queryBadgesBatch(depsForBadge, {
-        badgeBaseUrl: opts.badgeBaseUrl || PROD_BASE_URL,
-        vigiKey: isForkPr ? "" : (env.VIGI_KEY || ""),
+        badgeBaseUrl,
+        vigiKey,
         isForkPr,
-        fetchFn: opts.fetchFn || fetch
+        fetchFn
       });
-      for (const { dep, verdict } of badgeHits) {
-        const isAttack = verdict.status === "attack";
+      for (const { dep, verdict, overridden } of badgeHits) {
         const fileRel = depFileMap.get(`${dep.eco}:${dep.name}@${dep.version || ""}`) || ".";
+        if (overridden) {
+          findings.push({
+            ruleId: "VIGI-PKG-OVERRIDDEN",
+            level: "note",
+            eco: dep.eco,
+            pkgName: dep.name,
+            pkgVersion: dep.version || "",
+            file: fileRel,
+            line: 1,
+            message: `${dep.eco}/${dep.name}${dep.version ? `@${dep.version}` : ""}: ${verdict.label || "Flagged"} allowed by company override in app.vigihq.com.`
+          });
+          continue;
+        }
+        const isAttack = verdict.status === "attack";
         const detail = verdict.reason || (Array.isArray(verdict.powers) && verdict.powers.length ? `Capabilities: ${verdict.powers.join(", ")}` : "");
         findings.push({
           ruleId: isAttack ? "VIGI-PKG-MALWARE" : "VIGI-PKG-HELD",
           level: "error",
+          eco: dep.eco,
+          pkgName: dep.name,
+          pkgVersion: dep.version || "",
           file: fileRel,
           line: 1,
           message: `${dep.eco}/${dep.name}${dep.version ? `@${dep.version}` : ""}: ${verdict.label || (isAttack ? "Confirmed Malware (Blocked)" : "Held (Power Gain)")}${detail ? ` (${detail})` : ""}`
@@ -301,7 +446,6 @@ async function runAction(opts = {}) {
     for (const rf of repoFindings) {
       const rel = normUri(rf.file || ".");
       if (scope === "changed" && changedSet && !changedSet.has(rel)) {
-        // Still allow findings directly paired with a changed root/parent config folder
         const dir = path.posix.dirname(rel);
         const dirTouched = Array.from(changedSet).some((c) => c === rel || (dir !== "." && c.startsWith(`${dir}/`)));
         if (!dirTouched) continue;
@@ -309,6 +453,7 @@ async function runAction(opts = {}) {
       findings.push({
         ruleId: "VIGI-REPO-CHECK",
         level: "error",
+        eco: "repo",
         file: toWorkspaceRel(rel),
         line: 1,
         message: rf.summary || `Vigilance check flagged ${rel} (${(rf.powers || rf.gates || []).join(", ")})`
@@ -318,18 +463,23 @@ async function runAction(opts = {}) {
       findings.push({
         ruleId: "VIGI-REPO-CHECK",
         level: "error",
+        eco: "repo",
         file: toWorkspaceRel("."),
         line: 1,
         message: `vigi-seat check escalated on workspace (gates: ${(checkRes.gates || []).join(", ")})`
       });
     }
 
-    // 6. Emit SARIF 2.1.0 + PR summary comment + GitHub step summary/outputs
+    // 6. Emit SARIF 2.1.0 + org CI telemetry (zero source code) + PR summary comment
     const sarif = buildSarif(findings, seat.version);
     fs.mkdirSync(path.dirname(sarifOutPath), { recursive: true });
     fs.writeFileSync(sarifOutPath, JSON.stringify(sarif, null, 2) + "\n", "utf8");
 
     const errorsCount = findings.filter((f) => f.level === "error").length;
+    if (vigiKey && !isForkPr && errorsCount > 0) {
+      await postCiEvent({ badgeBaseUrl, vigiKey, isForkPr, repoName, findings, fetchFn });
+    }
+
     const summaryMd = buildPrComment({
       findings,
       version: seat.version,
@@ -351,7 +501,7 @@ async function runAction(opts = {}) {
           prNumber: prNum,
           token: env.GITHUB_TOKEN,
           body: summaryMd,
-          fetchFn: opts.fetchFn || fetch
+          fetchFn
         }).catch((e) => console.warn(`PR comment skipped: ${e.message}`));
       }
     }
@@ -379,8 +529,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  preflightCiLicense,
   readGitChangedFiles,
   queryBadgesBatch,
+  postCiEvent,
   runSeatCheck,
   upsertPrComment,
   runAction

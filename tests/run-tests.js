@@ -9,7 +9,11 @@ const { fetchAndVerifySeat, sha256Hex } = require("../src/fetch-verify");
 const { classifyLockfile, parseLockfile, diffAddedDeps, isRemoteRiskSource } = require("../src/lockfiles");
 const { isWorkflowFile, auditWorkflow } = require("../src/workflows");
 const { buildSarif, SARIF_SCHEMA } = require("../src/sarif");
-const { runAction } = require("../src/run");
+const {
+  preflightCiLicense,
+  postCiEvent,
+  runAction
+} = require("../src/run");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -598,6 +602,349 @@ process.exit(2);
   }
 }
 
+async function testCiLicensingAndOverrides() {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "vigi-action-ci-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "vigi-fake-seat-ci-"));
+  try {
+    const envLeakFile = path.join(fakeBinDir, "seen_env.json");
+    const fakeSeatClean = path.join(fakeBinDir, "vigi-seat-clean");
+    fs.writeFileSync(fakeSeatClean, `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(envLeakFile)}, JSON.stringify(process.env));
+console.log(JSON.stringify({ dir: process.argv[3] || ".", escalated: false, gates: [], findings: [], files_scanned: 2 }));
+`, { mode: 0o755 });
+
+    const fakeSeatFlag = path.join(fakeBinDir, "vigi-seat-flag");
+    fs.writeFileSync(fakeSeatFlag, `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(envLeakFile)}, JSON.stringify(process.env));
+console.log(JSON.stringify({
+  dir: process.argv[3] || ".",
+  escalated: true,
+  gates: ["needle"],
+  findings: [{ file: ".mcp.json", gate: "needle", powers: ["fetch"], summary: "SECRET_CODE_SNIPPET_MUST_NOT_LEAVE curl pipe" }],
+  files_scanned: 3
+}));
+process.exit(2);
+`, { mode: 0o755 });
+
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "package-lock.json"), JSON.stringify({
+      lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.21" } }
+    }));
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: repoDir });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    fs.writeFileSync(path.join(repoDir, "package-lock.json"), JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "node_modules/lodash": { version: "4.17.21" },
+        "node_modules/flagged-pkg": { version: "2.0.0" }
+      }
+    }));
+    fs.writeFileSync(path.join(repoDir, ".mcp.json"), '{"SECRET_SOURCE_CODE":"PRIVATE_VAR_123"}\n');
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "add flagged dep"], { cwd: repoDir });
+
+    const testKey = "vigi_ci_mock_license_key_for_unit_test_only";
+
+    // 1. Untrusted hosts/ports/userinfo must never receive VIGI_KEY
+    await assert.rejects(
+      () => preflightCiLicense({ badgeBaseUrl: "http://evil.example", vigiKey: testKey, isPrivateRepo: true, fetchFn: fetch }),
+      /untrusted host/i
+    );
+    await assert.rejects(
+      () => preflightCiLicense({ badgeBaseUrl: "https://check.vigihq.com:8443", vigiKey: testKey, isPrivateRepo: true, fetchFn: fetch }),
+      /untrusted host/i
+    );
+    const ignoredEvent = await postCiEvent({
+      badgeBaseUrl: "https://evil.example",
+      vigiKey: testKey,
+      repoName: "acme/private-app",
+      findings: [{ ruleId: "VIGI-PKG-MALWARE", level: "error", eco: "npm", pkgName: "bad", pkgVersion: "1.0.0", file: "package-lock.json" }],
+      fetchFn: async () => { throw new Error("must not call untrusted host"); }
+    });
+    assert.equal(ignoredEvent.sent, false);
+
+    // 2. Public repo (zero key) stays free and uses /v1/badge with zero X-Vigi-Key header
+    const pubCalls = [];
+    const pubRes = await runAction({
+      workspaceDir: repoDir,
+      path: ".",
+      scope: "changed",
+      baseRef: baseSha,
+      isPrivateRepo: false,
+      sarifFile: "out/pub.sarif",
+      exitOnFail: false,
+      fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+      fetchFn: async (url, init) => {
+        pubCalls.push({ url: String(url), method: init?.method || "GET", redirect: init?.redirect, headers: init?.headers || {} });
+        return new Response(JSON.stringify({ status: "safe" }), { status: 200 });
+      },
+      env: { PATH: process.env.PATH }
+    });
+    assert.equal(pubRes.errorsCount, 0);
+    assert.ok(pubCalls.length >= 1);
+    for (const c of pubCalls) {
+      assert.ok(c.url.startsWith("https://check.vigihq.com/v1/badge?"), `Public repo must call /v1/badge: ${c.url}`);
+      assert.equal(c.headers["X-Vigi-Key"], undefined);
+      assert.equal(c.redirect, "error");
+    }
+
+    // 3. Private repo missing key fails closed with helpful instructions (never invokes vigi-seat)
+    let seatCalled = false;
+    await assert.rejects(
+      () => runAction({
+        workspaceDir: repoDir,
+        path: ".",
+        scope: "changed",
+        baseRef: baseSha,
+        isPrivateRepo: true,
+        exitOnFail: false,
+        fetchSeat: async () => { seatCalled = true; return { binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }; },
+        env: { PATH: process.env.PATH }
+      }),
+      /Settings -> CI Keys/
+    );
+    assert.equal(seatCalled, false, "Missing private key must fail before acquiring/running vigi-seat");
+
+    // 4. Private repo with invalid (401) or inactive plan (403) fails closed and never prints secret key
+    await assert.rejects(
+      () => runAction({
+        workspaceDir: repoDir,
+        path: ".",
+        scope: "changed",
+        baseRef: baseSha,
+        isPrivateRepo: true,
+        vigiKey: testKey,
+        exitOnFail: false,
+        fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+        fetchFn: async () => new Response(JSON.stringify({ error: "invalid_key" }), { status: 401 }),
+        env: { PATH: process.env.PATH }
+      }),
+      (err) => err.message.includes("HTTP 401") && !err.message.includes(testKey)
+    );
+    await assert.rejects(
+      () => runAction({
+        workspaceDir: repoDir,
+        path: ".",
+        scope: "changed",
+        baseRef: baseSha,
+        isPrivateRepo: true,
+        vigiKey: testKey,
+        exitOnFail: false,
+        fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+        fetchFn: async () => new Response(JSON.stringify({ error: "plan_inactive" }), { status: 403 }),
+        env: { PATH: process.env.PATH }
+      }),
+      (err) => err.message.includes("HTTP 403") && err.message.includes("Standard, Managed, or Enterprise") && !err.message.includes(testKey)
+    );
+
+    // 5. Private repo with valid key + override_allowed: true downgrades to Info note & sends zero ci/event
+    const overrideCalls = [];
+    const overrideRes = await runAction({
+      workspaceDir: repoDir,
+      path: ".",
+      scope: "changed",
+      baseRef: baseSha,
+      isPrivateRepo: true,
+      repoName: "acme/private-app",
+      vigiKey: testKey,
+      sarifFile: "out/override.sarif",
+      exitOnFail: false,
+      fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+      fetchFn: async (url, init) => {
+        overrideCalls.push({ url: String(url), method: init?.method || "GET", redirect: init?.redirect, headers: init?.headers || {} });
+        if (String(url).includes("ping=1")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        if (String(url).includes("flagged-pkg")) {
+          return new Response(JSON.stringify({
+            eco: "npm", name: "flagged-pkg", version: "2.0.0", status: "held",
+            label: "Held (Power Gain)", override_allowed: true
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ status: "safe" }), { status: 200 });
+      },
+      env: { PATH: process.env.PATH }
+    });
+    assert.equal(overrideRes.errorsCount, 0, "Company override_allowed must allow CI cleanly");
+    assert.equal(overrideRes.findings.length, 1);
+    assert.equal(overrideRes.findings[0].ruleId, "VIGI-PKG-OVERRIDDEN");
+    assert.equal(overrideRes.findings[0].level, "note");
+    assert.ok(overrideRes.summaryMd.includes("| Info | `VIGI-PKG-OVERRIDDEN` |"));
+    validateSarif210(overrideRes.sarif);
+    assert.ok(overrideCalls.some((c) => c.url === "https://check.vigihq.com/v1/ci/badge?ping=1" && c.headers["X-Vigi-Key"] === testKey));
+    for (const c of overrideCalls) assert.equal(c.redirect, "error");
+    assert.equal(overrideCalls.some((c) => c.url.includes("/v1/ci/event")), false, "Zero ci/event on overridden non-blocking run");
+
+    // 6. Private repo with valid key + blocking attack -> sends zero-source metadata POST /v1/ci/event & strips child env
+    const blockCalls = [];
+    const blockRes = await runAction({
+      workspaceDir: repoDir,
+      path: ".",
+      scope: "changed",
+      baseRef: baseSha,
+      isPrivateRepo: true,
+      repoName: "acme/private-app",
+      sarifFile: "out/block.sarif",
+      exitOnFail: false,
+      fetchSeat: async () => ({ binPath: fakeSeatFlag, version: "2.6.2", sha256: "0".repeat(64) }),
+      fetchFn: async (url, init) => {
+        blockCalls.push({ url: String(url), method: init?.method || "GET", redirect: init?.redirect, headers: init?.headers || {}, body: init?.body || "" });
+        if (String(url).includes("ping=1")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        if (String(url).includes("/v1/ci/event")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        if (String(url).includes("flagged-pkg")) {
+          return new Response(JSON.stringify({
+            eco: "npm", name: "flagged-pkg", version: "2.0.0", status: "attack",
+            label: "Confirmed Malware", powers: ["exec", "net"]
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ status: "safe" }), { status: 200 });
+      },
+      env: { PATH: process.env.PATH, VIGI_INPUT_KEY: testKey, GITHUB_TOKEN: "ghp_mock_runner_token" }
+    });
+    assert.equal(blockRes.errorsCount, 2);
+    const childEnv = JSON.parse(fs.readFileSync(envLeakFile, "utf8"));
+    assert.equal(childEnv.VIGI_INPUT_KEY, undefined);
+    assert.equal(childEnv.VIGI_KEY, undefined);
+    assert.equal(childEnv.GITHUB_TOKEN, undefined);
+
+    const eventReq = blockCalls.find((c) => c.url === "https://check.vigihq.com/v1/ci/event");
+    assert.ok(eventReq && eventReq.method === "POST", "Blocking private run must POST /v1/ci/event");
+    assert.equal(eventReq.headers["X-Vigi-Key"], testKey);
+    for (const c of blockCalls) assert.equal(c.redirect, "error");
+    assert.ok(Buffer.byteLength(eventReq.body, "utf8") <= 8192);
+    assert.equal(eventReq.body.includes("SECRET_CODE_SNIPPET_MUST_NOT_LEAVE"), false, "Must never include source/snippet in event");
+    assert.equal(eventReq.body.includes("SECRET_SOURCE_CODE"), false, "Must never include file content in event");
+    assert.equal(eventReq.body.includes("PRIVATE_VAR_123"), false, "Must never include file content in event");
+    const parsedEvent = JSON.parse(eventReq.body);
+    assert.equal(parsedEvent.repo, "acme/private-app");
+    assert.equal(parsedEvent.event_type, "ci_block");
+    assert.equal(parsedEvent.findings.length, 2);
+    for (const item of parsedEvent.findings) {
+      assert.deepEqual(Object.keys(item).sort(), ["eco", "name", "rule_id", "severity", "version"]);
+    }
+
+    // 7. 30 findings in postCiEvent get capped at 25 and stay <= 8192 bytes
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      ruleId: "VIGI-PKG-MALWARE", level: "error", eco: "npm",
+      pkgName: `pkg-${i}-` + "x".repeat(120), pkgVersion: "1.0." + i, file: "package-lock.json"
+    }));
+    let postedManyBody = "";
+    const manyRes = await postCiEvent({
+      vigiKey: testKey,
+      repoName: "acme/private-app",
+      findings: many,
+      fetchFn: async (_url, init) => { postedManyBody = String(init.body); return new Response("{}", { status: 200 }); }
+    });
+    assert.equal(manyRes.sent, true);
+    assert.ok(Buffer.byteLength(postedManyBody, "utf8") <= 8192);
+    assert.ok(JSON.parse(postedManyBody).findings.length <= 25);
+
+    // 8. Fork PR on public repo strips VIGI_INPUT_KEY and VIGI_KEY completely
+    const forkEventPath = path.join(fakeBinDir, "fork-event.json");
+    fs.writeFileSync(forkEventPath, JSON.stringify({
+      repository: { private: false, full_name: "acme/public-oss" },
+      pull_request: { number: 99, base: { sha: baseSha }, head: { repo: { fork: true } } }
+    }));
+    const forkCalls = [];
+    await runAction({
+      workspaceDir: repoDir,
+      path: ".",
+      scope: "changed",
+      baseRef: baseSha,
+      sarifFile: "out/fork-public.sarif",
+      exitOnFail: false,
+      fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+      fetchFn: async (url, init) => {
+        forkCalls.push({ url: String(url), method: init?.method || "GET", redirect: init?.redirect, headers: init?.headers || {} });
+        return new Response(JSON.stringify({ status: "safe" }), { status: 200 });
+      },
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_EVENT_PATH: forkEventPath,
+        VIGI_REPO_PRIVATE: "false",
+        VIGI_INPUT_KEY: testKey,
+        VIGI_KEY: testKey
+      }
+    });
+    const forkChildEnv = JSON.parse(fs.readFileSync(envLeakFile, "utf8"));
+    assert.equal(forkChildEnv.VIGI_INPUT_KEY, undefined);
+    assert.equal(forkChildEnv.VIGI_KEY, undefined);
+    for (const c of forkCalls) {
+      assert.equal(c.headers["X-Vigi-Key"], undefined);
+      assert.equal(c.url.includes("/v1/ci/"), false);
+      assert.equal(c.redirect, "error");
+    }
+
+    // 9. Redirect responses are rejected (redirect: "error") so X-Vigi-Key never forwards, plus ::add-mask:: in GHA
+    let redirectTargetCalled = false;
+    const redirectBlockingFetch = async (_url, init) => {
+      assert.equal(init?.redirect, "error", "fetch must pass redirect: error");
+      // Emulate Fetch spec behavior under redirect: "error": abort before following Location.
+      redirectTargetCalled = false;
+      throw new TypeError("unexpected redirect");
+    };
+    await assert.rejects(
+      () => preflightCiLicense({ vigiKey: testKey, isPrivateRepo: true, fetchFn: redirectBlockingFetch }),
+      /unexpected redirect/
+    );
+    const redirectedEvent = await postCiEvent({
+      vigiKey: testKey,
+      repoName: "acme/private-app",
+      findings: [{ ruleId: "VIGI-PKG-MALWARE", level: "error", eco: "npm", pkgName: "bad", pkgVersion: "1.0.0", file: "package-lock.json" }],
+      fetchFn: redirectBlockingFetch
+    });
+    assert.equal(redirectedEvent.sent, false);
+    assert.equal(redirectTargetCalled, false);
+
+    // Reject control chars / workflow-command injection in key
+    await assert.rejects(
+      () => runAction({
+        workspaceDir: repoDir,
+        path: ".",
+        scope: "changed",
+        baseRef: baseSha,
+        isPrivateRepo: true,
+        vigiKey: `${testKey}\n::error::injected`,
+        exitOnFail: false,
+        fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+        env: { PATH: process.env.PATH, GITHUB_ACTIONS: "true" }
+      }),
+      /Invalid VIGI_KEY format/
+    );
+
+    // Emit ::add-mask:: when running in GitHub Actions with non-empty vigiKey
+    const logs = [];
+    const origLog = console.log;
+    console.log = (...args) => logs.push(args.join(" "));
+    try {
+      await runAction({
+        workspaceDir: repoDir,
+        path: ".",
+        scope: "changed",
+        baseRef: baseSha,
+        isPrivateRepo: true,
+        sarifFile: "out/mask.sarif",
+        exitOnFail: false,
+        fetchSeat: async () => ({ binPath: fakeSeatClean, version: "2.6.2", sha256: "0".repeat(64) }),
+        fetchFn: async () => new Response(JSON.stringify({ status: "safe" }), { status: 200 }),
+        env: { PATH: process.env.PATH, GITHUB_ACTIONS: "true", VIGI_KEY: testKey }
+      });
+    } finally {
+      console.log = origLog;
+    }
+    assert.equal(logs[0], `::add-mask::${testKey}`, "Must mask VIGI_KEY via ::add-mask:: first on GitHub Actions");
+
+    console.log("PASS CI licensing & override enforcement (public free, missing/401/403, override note, redirect error, add-mask, zero-source ci/event)");
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+  }
+}
+
 (async () => {
   checkCompliance();
   await testFetchAndCrypto();
@@ -605,6 +952,7 @@ process.exit(2);
   testAll12LockfilesAndDiffs();
   testWorkflowAudit();
   await testEndToEndActionAndForkSafety();
+  await testCiLicensingAndOverrides();
 })().catch((err) => {
   console.error(err);
   process.exit(1);

@@ -6,6 +6,10 @@ branding:
   color: "green"
 
 inputs:
+  vigi-key:
+    description: "Optional org CI license key (required for private repositories). Generate at app.vigihq.com -> Settings -> CI Keys."
+    required: false
+    default: ""
   version:
     description: "vigi-seat release version to verify and run, or 'latest' from signed control."
     required: false
@@ -60,6 +64,9 @@ runs:
       id: scan
       shell: bash
       env:
+        VIGI_INPUT_KEY: ${{ github.event.pull_request.head.repo.fork != true && inputs.vigi-key || '' }}
+        VIGI_REPO_PRIVATE: ${{ github.event.repository.private == true }}
+        VIGI_REPO_NAME: ${{ github.repository }}
         VIGI_INPUT_VERSION: ${{ inputs.version }}
         VIGI_INPUT_PATH: ${{ inputs.path }}
         VIGI_INPUT_BASE_REF: ${{ inputs.base-ref }}
