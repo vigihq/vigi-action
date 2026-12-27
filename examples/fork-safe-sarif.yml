@@ -1,0 +1,28 @@
+name: Vigilance Public OSS Fork-Safe Scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Minimal read-only permissions work safely across fork pull requests without exposing secrets.
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: vigihq/vigi-action@v2
+        id: vigi
+        with:
+          upload-sarif: "false"
+          comment-pr: "false"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: vigilance-sarif
+          path: ${{ steps.vigi.outputs.sarif-file }}

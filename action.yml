@@ -1,139 +1,82 @@
-name: "Vigilance supply-chain check"
-description: "Run vigi in CI and send findings to GitHub code scanning as SARIF."
-author: "Modul4r Solutions"
+name: "Vigilance Supply-Chain Action"
+description: "Verify lockfile changes, modified GitHub workflows, and repository autorun files with signed vigi-seat."
+author: "Phended Security Inc."
 branding:
   icon: "shield"
-  color: "orange"
+  color: "green"
 
 inputs:
   version:
-    description: "vigi version to install, or 'latest'."
+    description: "vigi-seat release version to verify and run, or 'latest' from signed control."
     required: false
     default: "latest"
   path:
-    description: "Folder to scan."
+    description: "Repository folder to scan."
     required: false
     default: "."
-  deny:
-    description: >
-      Space-separated powers that must never appear in what you ship. A file
-      that holds one raises an alarm and fails the job. Run `vigi --deny ?` for
-      the full list.
-
-      The default is the set measured quietest across 396 real published npm
-      tarballs and 122,503 files, on 2026-08-31: mining appeared in none of
-      them, encoded-command in 3, self-publish in 6, blockchain-c2 in 8.
-
-      wallet and hijack-loader were in this default until that measurement and
-      are now out. wallet appeared in 47 of the 396 tarballs and hijack-loader
-      in 62, so the old default failed builds on ordinary dependencies while
-      matching nothing in either of 2025's two biggest attacks.
-    required: false
-    default: "mining self-publish encoded-command blockchain-c2"
-  license:
-    description: >
-      Contents of a Pro license file. Set it from a secret to run offline and
-      send no report. Leave blank to use the free tier, which activates online
-      and posts a signed report of each run.
+  base-ref:
+    description: "Optional base git ref or SHA for PR/commit diff scoping."
     required: false
     default: ""
+  scan-scope:
+    description: "Scan mode: 'changed' (PR/commit diff) or 'all' (entire repo)."
+    required: false
+    default: "changed"
   fail-on-findings:
-    description: "Fail the job when vigi flags something."
+    description: "Fail the workflow step when error-severity findings are detected."
     required: false
     default: "true"
   upload-sarif:
-    description: "Upload the SARIF to GitHub code scanning (needs security-events: write)."
+    description: "Upload generated SARIF 2.1.0 report to GitHub Code Scanning."
+    required: false
+    default: "true"
+  comment-pr:
+    description: "Post or update a single Vigilance summary comment on the PR."
     required: false
     default: "true"
   sarif-file:
-    description: "Where to write the SARIF file."
+    description: "Output path for generated SARIF 2.1.0 file."
     required: false
     default: "vigi.sarif"
+
+outputs:
+  findings-count:
+    description: "Total findings recorded in SARIF output."
+    value: ${{ steps.scan.outputs.findings-count }}
+  errors-count:
+    description: "Error-severity findings count."
+    value: ${{ steps.scan.outputs.errors-count }}
+  sarif-file:
+    description: "Generated SARIF 2.1.0 file path."
+    value: ${{ steps.scan.outputs.sarif-file }}
+  vigi-version:
+    description: "Cryptographically verified vigi-seat version."
+    value: ${{ steps.scan.outputs.vigi-version }}
 
 runs:
   using: "composite"
   steps:
-    # Vigilance 1.0 is retired. The warning puts the move to 2.0 on every
-    # run's summary, and the next step stops the job.
-    - name: Vigilance 1.0 is retired
-      shell: bash
-      run: echo "::warning title=Vigilance 1.0 is retired::This action runs Vigilance 1.0, which gets no more updates. Start Vigilance 2.0 at https://vigihq.com/trial"
-    - name: Install vigi
-      shell: bash
-      run: |
-        # Vigilance 1.0 is retired. This step fetches and runs nothing: the
-        # old installer address is not a trusted source for a script that
-        # runs with the job's token.
-        echo "::error title=Vigilance 1.0 is retired::This action installs nothing. Start Vigilance 2.0 at https://vigihq.com/trial"
-        exit 1
-
-    - name: License
-      shell: bash
-      env:
-        VIGI_LICENSE: ${{ inputs.license }}
-      run: |
-        set -euo pipefail
-        # vigi keeps its activation and license in a root-owned folder on
-        # purpose, so the software it watches cannot rewrite them. Both writes
-        # and the scan that reads them run under sudo for that reason.
-        if [ -n "${VIGI_LICENSE}" ]; then
-          umask 077
-          printf '%s' "${VIGI_LICENSE}" > "$RUNNER_TEMP/vigi.lic"
-          sudo "$VIGI_BIN" license install "$RUNNER_TEMP/vigi.lic"
-          rm -f "$RUNNER_TEMP/vigi.lic"
-        else
-          sudo "$VIGI_BIN" activate
-        fi
-
-    - name: Scan
+    - name: Verify and run Vigilance scan
       id: scan
       shell: bash
       env:
-        VIGI_PATH: ${{ inputs.path }}
-        VIGI_DENY: ${{ inputs.deny }}
-        VIGI_SARIF: ${{ inputs.sarif-file }}
-      run: |
-        set +e
-        deny_args=""
-        for p in $VIGI_DENY; do deny_args="$deny_args --deny $p"; done
-        # The redirect is opened by this shell, so the SARIF file belongs to the
-        # runner and the upload step reads it, even though vigi runs as root.
-        sudo "$VIGI_BIN" "$VIGI_PATH" $deny_args --sarif > "$VIGI_SARIF"
-        code=$?
-        echo "exit=$code" >> "$GITHUB_OUTPUT"
-        echo "vigi exited $code"
-        exit 0
-
-    - name: Upload SARIF
-      if: ${{ inputs.upload-sarif == 'true' }}
-      uses: github/codeql-action/upload-sarif@v3
-      with:
-        sarif_file: ${{ inputs.sarif-file }}
-
-    - name: Gate
-      shell: bash
-      env:
-        FAIL_ON: ${{ inputs.fail-on-findings }}
-        CODE: ${{ steps.scan.outputs.exit }}
+        VIGI_INPUT_VERSION: ${{ inputs.version }}
+        VIGI_INPUT_PATH: ${{ inputs.path }}
+        VIGI_INPUT_BASE_REF: ${{ inputs.base-ref }}
+        VIGI_INPUT_SCOPE: ${{ inputs.scan-scope }}
+        VIGI_INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        VIGI_INPUT_COMMENT_PR: ${{ inputs.comment-pr }}
+        VIGI_INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        VIGI_ACTION_PATH: ${{ github.action_path }}
+        VIGI_IS_FORK_PR: ${{ github.event.pull_request.head.repo.fork == true }}
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        # vigi exit codes: 0 clean, 3 first run with no baseline (also clean for
-        # CI), 1 a compare found something, 5 a denied capability is present, 2 a
-        # usage error. Only 1 and 5 are findings. 2 is a real error either way.
-        code="${CODE:-0}"
-        case "$code" in
-          0|3)
-            echo "vigi passed (exit $code)."
-            ;;
-          1|5)
-            if [ "$FAIL_ON" = "true" ]; then
-              echo "::error::vigi flagged something (exit $code). See the Security tab."
-              exit 1
-            fi
-            echo "vigi flagged something (exit $code); not failing the job."
-            ;;
-          *)
-            echo "::error::vigi could not run (exit $code)."
-            exit 1
-            ;;
-        esac
+        node "${VIGI_ACTION_PATH}/src/run.js"
+
+    - name: Upload SARIF report
+      if: ${{ always() && inputs.upload-sarif == 'true' && github.event.pull_request.head.repo.fork != true && hashFiles(inputs.sarif-file) != '' }}
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+      continue-on-error: ${{ github.event.pull_request.head.repo.fork == true }}
+      with:
+        sarif_file: ${{ inputs.sarif-file }}

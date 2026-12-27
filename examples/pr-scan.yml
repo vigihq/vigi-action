@@ -1,0 +1,23 @@
+name: Vigilance Supply-Chain Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  vigilance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: vigihq/vigi-action@v2
+        with:
+          scan-scope: changed
+          fail-on-findings: "true"
