@@ -1,5 +1,5 @@
 name: "Vigilance Supply-Chain Action"
-description: "Verify lockfile changes, modified GitHub workflows, and repository autorun files with signed vigi-seat."
+description: "Scan PR lockfile updates, GitHub workflows, and autorun files with a verified Vigilance binary."
 author: "Phended Security Inc."
 branding:
   icon: "shield"
@@ -11,7 +11,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "vigi-seat release version to verify and run, or 'latest' from signed control."
+    description: "Vigilance binary release version to verify and run, or 'latest' from signed control."
     required: false
     default: "latest"
   path:
@@ -31,7 +31,7 @@ inputs:
     required: false
     default: "true"
   upload-sarif:
-    description: "Upload generated SARIF 2.1.0 report to GitHub Code Scanning."
+    description: "Upload generated SARIF 2.1.0 report to GitHub Code Scanning (requires security-events: write; non-fatal if Code Scanning is unavailable)."
     required: false
     default: "true"
   comment-pr:
@@ -54,7 +54,7 @@ outputs:
     description: "Generated SARIF 2.1.0 file path."
     value: ${{ steps.scan.outputs.sarif-file }}
   vigi-version:
-    description: "Cryptographically verified vigi-seat version."
+    description: "Cryptographically verified Vigilance binary version."
     value: ${{ steps.scan.outputs.vigi-version }}
 
 runs:
@@ -84,6 +84,6 @@ runs:
     - name: Upload SARIF report
       if: ${{ always() && inputs.upload-sarif == 'true' && github.event.pull_request.head.repo.fork != true && hashFiles(inputs.sarif-file) != '' }}
       uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
-      continue-on-error: ${{ github.event.pull_request.head.repo.fork == true }}
+      continue-on-error: true
       with:
         sarif_file: ${{ inputs.sarif-file }}

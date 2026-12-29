@@ -1,52 +1,25 @@
-# Vigilance Action v2.1
+# Vigilance Supply-Chain Action (v2)
 
-GitHub Action from **Phended Security Inc.** that scans pull requests and repositories for risky dependency changes, unpinned GitHub workflow actions, and unsafe repository autorun files using a cryptographically verified `vigi-seat` binary. Learn more at [vigihq.com/github-action](https://vigihq.com/github-action).
+Scan pull request dependency updates, GitHub workflows, and repository autorun files before malicious releases merge. Built by Phended Security Inc. ([vigihq.com/github-action](https://vigihq.com/github-action)).
 
-## Public Free vs Private Repositories
+![Vigilance PR Summary Comment Preview](docs/ghm-pr-comment-preview.png)
 
-| Repository Type | Pricing & Key | Endpoint & Features |
-|---|---|---|
-| Public Open-Source | **100% Free forever** (zero key, zero signup) | Edge-cached `/v1/badge`, full workflow/lockfile/`vigi-seat` checks, SARIF 2.1.0 |
-| Private Repositories | **Included at $0 extra** with Standard, Managed, or Enterprise | Requires org `VIGI_KEY` (`app.vigihq.com -> Settings -> CI Keys`), respects Portal version overrides, sends zero-source block events to Portal Activity & Slack/Teams/HMAC alerts |
+## 6-Line Quick Start (Public Repos: Free, Zero Key)
 
-One org `VIGI_KEY` covers unlimited private repositories under your company account. You can create up to 2 active keys for zero-downtime key rotation.
-
-## What It Checks
-
-1. **Verified Binary Execution:** Fetches `https://check.vigihq.com/v1/keys`, `https://check.vigihq.com/v1/control`, and the signed release `manifest.json`, verifying Ed25519 / Ed25519ph signatures against Vigilance's pinned root key (`root-2026-1`) plus SHA-256 checksums before running `vigi-seat check --json`.
-2. **Changed Lockfiles (11 formats):** Audits added or updated dependencies across `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `go.sum`, `Cargo.lock`, `composer.lock`, and `Gemfile.lock` for remote non-registry sources and Vigilance package verdicts.
-3. **Modified Workflows:** Inspects changed `.github/workflows/*.yml` files for mutable action references (requiring 40-character commit SHA pins), `curl | sh` / `irm | iex` pipes, and unsafe `pull_request_target` checkouts.
-4. **SARIF 2.1.0 + Single PR Summary:** Emits OASIS SARIF 2.1.0 for GitHub Code Scanning and maintains one idempotent PR comment summary (`<!-- vigilance-pr-summary -->`).
-
-## Quick Start
-
-### Public Repositories (Zero Key Required)
+Add `.github/workflows/vigilance.yml` to any repository:
 
 ```yaml
-name: Vigilance Supply-Chain Check
-on:
-  pull_request:
-  push:
-    branches: [main]
-
-permissions:
-  contents: read
-  security-events: write
-  pull-requests: write
-
+on: [pull_request]
+permissions: { contents: read, security-events: write, pull-requests: write }
 jobs:
   vigilance:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
+      - { uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262, with: { fetch-depth: 0 } }
       - uses: vigihq/vigi-action@v2
 ```
 
-### Private Repositories (Standard / Managed / Enterprise)
-
-Create an org key in `app.vigihq.com -> Settings -> CI Keys` and add it as repository or organization secret `VIGI_KEY`:
+Private repositories need an organization `VIGI_KEY` from [app.vigihq.com](https://app.vigihq.com/#settings?tab=ci-keys) (`Settings > CI Keys`). Public repositories run free with no key and no account.
 
 ```yaml
       - uses: vigihq/vigi-action@v2
@@ -56,26 +29,32 @@ Create an org key in `app.vigihq.com -> Settings -> CI Keys` and add it as repos
 
 See [`examples/pr-scan.yml`](examples/pr-scan.yml) and [`examples/fork-safe-sarif.yml`](examples/fork-safe-sarif.yml).
 
-## Fork Pull Request Security
+## Zero Source Code Upload
 
-Public repositories using `pull_request` run fork PRs with read-only tokens and no repository secrets:
+- Executes inside your GitHub Actions runner with a verified Vigilance scanner binary (Ed25519 / Ed25519ph signature + SHA-256 checksum verified against `root-2026-1`).
+- Uploads zero source code or private repository files.
+- Queries only public package coordinates (`npm`, `PyPI`, and `Go` additions) against `check.vigihq.com`. Checks all 11 lockfile formats for non-registry URLs alongside GitHub workflow pinning, `curl | sh` pipes, unsafe `pull_request_target` checkouts, and hidden autorun files.
+- Strips `VIGI_KEY` and `GITHUB_TOKEN` on fork pull requests and skips API writes while still producing `vigi.sarif`.
+- With `VIGI_KEY` on private non-fork runs, `POST /v1/ci/event` transmits only repository name, rule ID, and package coordinates to Portal Activity.
 
-- Never run untrusted PR code under `pull_request_target`.
-- This action strips sensitive runner environment variables (including `GITHUB_TOKEN` and `VIGI_KEY`) before spawning `vigi-seat`, never transmits `VIGI_KEY` on fork PRs, and only sends `VIGI_KEY` over HTTPS to `check.vigihq.com`.
-- Event telemetry (`POST /v1/ci/event`) transmits strictly repository identifier, package coordinates, and rule metadata, with zero source code or file contents.
-- On fork PRs (`github.event.pull_request.head.repo.fork == true`), PR commenting and `upload-sarif` automatically skip API writes while still outputting `vigi.sarif`.
+## Scan Outputs
+
+- Posts one updating PR summary comment (`<!-- vigilance-pr-summary -->`) with severity, rule ID, and file location.
+- Writes OASIS SARIF 2.1.0 (`vigi.sarif`) and uploads alerts to GitHub Code Scanning (set `upload-sarif: "false"` if your repository lacks Code Scanning or `security-events: write`).
+
+![Vigilance SARIF Code Scanning Preview](docs/ghm-sarif-security-tab.png)
 
 ## Inputs
 
 | Input | Default | Description |
 |---|---|---|
 | `vigi-key` | `""` | Optional org CI license key (required for private repos; supports `VIGI_KEY` env var) |
-| `version` | `latest` | `vigi-seat` release version or `latest` (from signed `/v1/control`) |
+| `version` | `latest` | Vigilance binary release version or `latest` (from signed `/v1/control`) |
 | `path` | `.` | Repository directory to scan |
 | `base-ref` | `""` | Optional git base commit or ref for diff scoping |
 | `scan-scope` | `changed` | `changed` for PR/commit diff scope, or `all` for full scan |
 | `fail-on-findings` | `true` | Fail the job when error-severity findings are detected |
-| `upload-sarif` | `true` | Upload `sarif-file` to GitHub Code Scanning (auto-skipped on fork PRs) |
+| `upload-sarif` | `true` | Upload `sarif-file` to GitHub Code Scanning (auto-skipped on fork PRs; non-fatal if Code Scanning is unavailable) |
 | `comment-pr` | `true` | Create or update the single Vigilance PR summary comment |
 | `sarif-file` | `vigi.sarif` | Output path for the SARIF 2.1.0 report |
 
@@ -86,7 +65,7 @@ Public repositories using `pull_request` run fork PRs with read-only tokens and 
 | `findings-count` | Total SARIF results emitted |
 | `errors-count` | High/error-severity findings count |
 | `sarif-file` | Path to generated SARIF 2.1.0 file |
-| `vigi-version` | Verified `vigi-seat` version executed |
+| `vigi-version` | Verified Vigilance binary version executed |
 
 ## Running Tests
 
