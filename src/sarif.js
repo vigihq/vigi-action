@@ -17,37 +17,37 @@ const RULES = {
     id: "VIGI-PKG-OVERRIDDEN",
     name: "OverriddenPackageVerdict",
     shortDescription: { text: "Flagged package allowed by company version override in app.vigihq.com" },
-    helpUri: "https://vigihq.com/free"
+    helpUri: "https://vigihq.com/github-action"
   },
   "VIGI-LOCK-REMOTE": {
     id: "VIGI-LOCK-REMOTE",
     name: "RemoteLockfileSource",
     shortDescription: { text: "Lockfile dependency resolves outside standard package registries" },
-    helpUri: "https://vigihq.com/free"
+    helpUri: "https://vigihq.com/github-action"
   },
   "VIGI-WF-UNPINNED": {
     id: "VIGI-WF-UNPINNED",
     name: "UnpinnedWorkflowAction",
     shortDescription: { text: "GitHub workflow action uses mutable ref instead of commit SHA" },
-    helpUri: "https://vigihq.com/free"
+    helpUri: "https://vigihq.com/github-action"
   },
   "VIGI-WF-PRT": {
     id: "VIGI-WF-PRT",
     name: "UnsafePullRequestTarget",
     shortDescription: { text: "Workflow pairs pull_request_target with untrusted PR head checkout" },
-    helpUri: "https://vigihq.com/free"
+    helpUri: "https://vigihq.com/github-action"
   },
   "VIGI-WF-PIPE-EXEC": {
     id: "VIGI-WF-PIPE-EXEC",
     name: "WorkflowRemotePipeExec",
     shortDescription: { text: "Workflow runs remote downloaded script directly in shell pipe" },
-    helpUri: "https://vigihq.com/free"
+    helpUri: "https://vigihq.com/github-action"
   },
   "VIGI-REPO-CHECK": {
     id: "VIGI-REPO-CHECK",
     name: "RepositorySecurityRisk",
-    shortDescription: { text: "Risky autorun, install script, or hidden agent instruction detected by vigi-seat" },
-    helpUri: "https://vigihq.com/free"
+    shortDescription: { text: "Risky autorun, install script, or hidden agent instruction detected by Vigilance" },
+    helpUri: "https://vigihq.com/github-action"
   }
 };
 
@@ -98,7 +98,7 @@ function buildSarif(findings, toolVersion = "2.6.1") {
           driver: {
             name: "Vigilance",
             organization: "Phended Security Inc.",
-            informationUri: "https://vigihq.com/free",
+            informationUri: "https://vigihq.com/github-action",
             semanticVersion: String(toolVersion || "2.6.1"),
             rules: Array.from(usedRules.values())
           }
@@ -121,7 +121,7 @@ function buildPrComment({ findings, version, scope, filesScanned, errorsCount })
     marker,
     "### Vigilance Supply-Chain Scan",
     "",
-    `${statusLine} using verified \`vigi-seat ${version}\` (scope: \`${scope}\`, repository files scanned: \`${filesScanned}\`).`,
+    `${statusLine} using verified \`Vigilance ${version}\` (scope: \`${scope}\`, repository files scanned: \`${filesScanned}\`).`,
     ""
   ];
 
@@ -141,7 +141,7 @@ function buildPrComment({ findings, version, scope, filesScanned, errorsCount })
     lines.push("");
   }
 
-  lines.push("Powered by [Vigilance](https://vigihq.com/free) from **Phended Security Inc.** · [View recent advisories](https://vigihq.com/attacks)");
+  lines.push("Powered by [Vigilance](https://vigihq.com/github-action) from **Phended Security Inc.** · [View recent advisories](https://vigihq.com/attacks)");
   return lines.join("\n");
 }
 
